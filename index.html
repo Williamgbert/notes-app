@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Local‑First Notes — Single‑File App</title>
+  <style>
+    :root{
+      --bg: hsl(0 0% 99%);
+      --panel: hsl(0 0% 100%);
+      --ink: hsl(220 20% 12%);
+      --muted: hsl(220 10% 45%);
+      --accent: hsl(220 90% 56%);
+      --border: hsl(220 15% 90%);
+      --danger: hsl(0 70% 50%);
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{
+      margin:0; font:16px/1.4 system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; color:var(--ink); background:linear-gradient(180deg, var(--bg), hsl(0 0% 97%));
+      display:grid; grid-template-rows:auto 1fr auto; gap:.5rem; min-height:100dvh;
+    }
+    header, footer{background:var(--panel); border-bottom:1px solid var(--border);}
+    header{position:sticky; top:0; z-index:5;}
+    .toolbar{display:flex; flex-wrap:wrap; gap:.5rem; padding:.75rem 1rem; align-items:center}
+    .toolbar button, .toolbar .file{appearance:none; border:1px solid var(--border); background:var(--panel); padding:.5rem .75rem; border-radius:.6rem; cursor:pointer}
+    .toolbar button:hover{border-color:hsl(220 15% 80%)}
+    .toolbar .primary{background:var(--accent); color:white; border-color:color-mix(in oklab, var(--accent), black 20%)}
+    .toolbar .ghost{background:transparent}
+    .toolbar .danger{background:var(--danger); color:white; border-color:color-mix(in oklab, var(--danger), black 20%)}
+    .toolbar .spacer{flex:1}
+    .toolbar .badge{font-size:.8rem; color:var(--muted)}
+
+    main{display:grid; grid-template-columns:1fr min(38ch, 30%); gap:1rem; padding:0 1rem 1rem;}
+    @media (max-width: 900px){ main{grid-template-columns:1fr} }
+
+    .editorWrap{position:relative;}
+    textarea{
+      width:100%; height:calc(100dvh - 220px); min-height:16rem; resize:vertical; padding:1rem 1rem 3rem; border:1px solid var(--border); border-radius:1rem; background:white; box-shadow:0 1px 0 rgba(0,0,0,.03);
+      font: 15px/1.6 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      tab-size:2; caret-color:var(--accent);
+    }
+    .dropMask{position:absolute; inset:0; pointer-events:none; border-radius:1rem; outline:2px dashed transparent; outline-offset:-6px; transition:.2s}
+    .editorWrap.drag .dropMask{outline-color:var(--accent); background:color-mix(in oklab, var(--accent), white 85%)}
+
+    aside{position:relative; display:grid; grid-template-rows:auto 1fr; gap:.5rem}
+    .panel{border:1px solid var(--border); border-radius:1rem; background:var(--panel); padding:1rem}
+    .panel h3{margin:.2rem 0 .6rem; font-size:1rem; color:var(--muted)}
+    .caps{font-variant: all-small-caps; letter-spacing:.06em}
+    .status{display:flex; gap:.75rem; flex-wrap:wrap; align-items:center}
+    .status .dot{width:.6rem; height:.6rem; border-radius:999px; background:var(--muted)}
+    .status .dot.dirty{background:var(--danger)}
+    .status .dot.clean{background:rgb(19, 201, 110)}
+
+    .preview{border:1px solid var(--border); border-radius:1rem; padding:1rem; background:white; height:calc(100dvh - 220px); overflow:auto}
+    .preview h1,.preview h2,.preview h3{line-height:1.2}
+    .preview pre{background:hsl(220 16% 96%); padding:.75rem; border-radius:.6rem; overflow:auto}
+    .preview code{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace}
+
+    footer{border-top:1px solid var(--border); padding:.6rem 1rem; display:flex; flex-wrap:wrap; gap:.75rem; align-items:center; color:var(--muted)}
+    footer .right{margin-inline-start:auto; display:flex; gap:1rem; align-items:center}
+    .pill{padding:.25rem .55rem; border:1px solid var(--border); border-radius:999px; background:white}
+    .warn{color:var(--danger)}
+
+    @supports (container-type: inline-size){
+      main{container-type:inline-size}
+      textarea{min-height:40cqh;}
+      .preview{height:40cqh}
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="toolbar">
+      <button id="newBtn" title="New (⌘/Ctrl+N)">New</button>
+      <button id="openBtn" title="Open (⌘/Ctrl+O)">Open…</button>
+      <button id="saveBtn" class="primary" title="Save (⌘/Ctrl+S)">Save</button>
+      <button id="saveAsBtn" title="Save As (⌘/Ctrl+Shift+S)">Save As…</button>
+      <button id="exportBtn" class="ghost" title="Export HTML (downloads)">Export HTML</button>
+      <div class="spacer"></div>
+      <button id="copyBtn" class="ghost" title="Copy to clipboard">Copy</button>
+      <button id="pasteBtn" class="ghost" title="Paste from clipboard">Paste</button>
+      <button id="previewToggle" class="ghost" aria-pressed="false" title="Toggle preview (⌘/Ctrl+P)">Preview</button>
+      <span id="fsSupport" class="badge"></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="editorWrap" id="editorWrap">
+      <textarea id="editor" placeholder="Write your notes here… supports basic Markdown for preview (headers, **bold**, *italic*, `code`)."></textarea>
+      <div class="dropMask" aria-hidden="true"></div>
+    </section>
+
+    <aside>
+      <div class="panel">
+        <h3 class="caps">Status</h3>
+        <div class="status">
+          <span id="dirtyDot" class="dot" title="Unsaved changes indicator"></span>
+          <span id="fileName">Untitled</span>
+          <span>•</span>
+          <span id="lastSaved">Not saved</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3 class="caps">Stats</h3>
+        <div class="stats">
+          <div><span class="pill" id="wc">0 words</span> <span class="pill" id="cc">0 chars</span></div>
+        </div>
+      </div>
+
+      <div class="panel" id="capabilities">
+        <h3 class="caps">Capabilities</h3>
+        <ul id="capsList"></ul>
+      </div>
+
+      <div class="panel">
+        <h3 class="caps">Preview</h3>
+        <div class="preview" id="preview" hidden></div>
+      </div>
+    </aside>
+  </main>
+
+  <footer>
+    <div>
+      <strong>Local‑First Notes</strong> • Files stay on <em>your</em> device. Uses: File System Access API, Async Clipboard, Drag‑and‑Drop, IndexedDB, Container Queries.
+    </div>
+    <div class="right">
+      <span id="supportMsg" class="pill"></span>
+      <button id="forgetHandleBtn" class="ghost" title="Forget file permissions">Forget Access</button>
+    </div>
+  </footer>
+
+  <script type="module">
+    // ===== Feature Detection & Capability Panel =====
+    const caps = {
+      fileSystemAccess: !!window.showOpenFilePicker,
+      asyncClipboard: !!(navigator.clipboard && navigator.clipboard.readText),
+      dragAndDrop: true,
+      indexedDB: !!window.indexedDB,
+      containerQueries: CSS.supports('container-type: inline-size'),
+      hasSelector: CSS.supports('selector(:has(*))'),
+    };
+    const capsList = document.getElementById('capsList');
+    for (const [k,v] of Object.entries(caps)){
+      const li = document.createElement('li');
+      li.textContent = `${k}: ${v ? '✅' : '—'}`;
+      capsList.appendChild(li);
+    }
+    document.getElementById('fsSupport').textContent = caps.fileSystemAccess ? 'File access: supported' : 'File access: fallback';
+
+    // ===== IndexedDB helpers (tiny) =====
+    const dbName = 'local-first-notes';
+    const storeName = 'state';
+    function idbOpen(){
+      return new Promise((resolve, reject)=>{
+        const req = indexedDB.open(dbName, 1);
+        req.onupgradeneeded = () => {
+          req.result.createObjectStore(storeName);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+    async function idbSet(key, val){
+      const db = await idbOpen();
+      return new Promise((resolve, reject)=>{
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.objectStore(storeName).put(val, key);
+        tx.oncomplete = ()=>resolve();
+        tx.onerror = ()=>reject(tx.error);
+      });
+    }
+    async function idbGet(key){
+      const db = await idbOpen();
+      return new Promise((resolve, reject)=>{
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).get(key);
+        req.onsuccess = ()=>resolve(req.result);
+        req.onerror = ()=>reject(req.error);
+      });
+    }
+    async function idbDel(key){
+      const db = await idbOpen();
+      return new Promise((resolve, reject)=>{
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.objectStore(storeName).delete(key);
+        tx.oncomplete=()=>resolve();
+        tx.onerror=()=>reject(tx.error);
+      });
+    }
+
+    // ===== App State =====
+    const editor = document.getElementById('editor');
+    const preview = document.getElementById('preview');
+    const previewToggle = document.getElementById('previewToggle');
+    const dirtyDot = document.getElementById('dirtyDot');
+    const fileNameEl = document.getElementById('fileName');
+    const lastSavedEl = document.getElementById('lastSaved');
+    const wcEl = document.getElementById('wc');
+    const ccEl = document.getElementById('cc');
+    const supportMsg = document.getElementById('supportMsg');
+
+    let fileHandle = null;  // FileSystemFileHandle (serializable)
+    let dirty = false;
+    let autosaveTimer = null;
+
+    // ===== Utility =====
+    function setDirty(flag){
+      dirty = flag; dirtyDot.className = 'dot ' + (dirty ? 'dirty' : 'clean');
+    }
+    function setFileName(name){ fileNameEl.textContent = name || 'Untitled'; }
+    function setLastSaved(ts){ lastSavedEl.textContent = ts ? `Saved ${new Date(ts).toLocaleString()}` : 'Not saved'; }
+    function wordCount(txt){
+      const m = (txt.trim().match(/\b\w+\b/g)||[]); return m.length;
+    }
+    function updateStats(){
+      const val = editor.value; wcEl.textContent = `${wordCount(val)} words`; ccEl.textContent = `${val.length} chars`;
+    }
+
+    // Minimal Markdown rendering for preview (super small & safe)
+    function mdToHtml(md){
+      // Escape HTML
+      let html = md.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+      // Inline code
+      html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+      // Bold/Italic
+      html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+      // Headings #, ##, ###
+      html = html.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>');
+      html = html.replace(/^##\s+(.+)$/gm, '<h2>$1</h2>');
+      html = html.replace(/^#\s+(.+)$/gm, '<h1>$1</h1>');
+      // Code blocks ```
+      html = html.replace(/```([\s\S]*?)```/g, (m, p1)=>`<pre><code>${p1.replace(/</g,'&lt;')}</code></pre>`);
+      // Paragraphs
+      html = html.replace(/^(?!<h\d|<pre|\s*$)(.+)$/gm, '<p>$1</p>');
+      return html;
+    }
+    function renderPreview(){
+      preview.innerHTML = mdToHtml(editor.value);
+    }
+
+    // ===== File System Access Helpers =====
+    async function ensurePermission(handle, mode = 'readwrite'){
+      if (!handle?.queryPermission) return 'granted';
+      const opts = { mode };
+      const cur = await handle.queryPermission(opts);
+      if (cur === 'granted') return 'granted';
+      if (cur === 'prompt') return await handle.requestPermission(opts);
+      return cur; // 'denied'
+    }
+
+    async function pickOpen(){
+      if (!window.showOpenFilePicker){
+        alert('Your browser lacks File System Access API. Use the Export HTML button or switch to a Chromium-based browser.');
+        return null;
+      }
+      const [h] = await showOpenFilePicker({
+        types:[{description:'Text/Markdown', accept:{'text/plain':['.txt'], 'text/markdown':['.md']}}],
+        excludeAcceptAllOption:false, multiple:false
+      });
+      return h || null;
+    }
+
+    async function pickSave(name='note.md'){
+      if (!window.showSaveFilePicker) return null;
+      const h = await showSaveFilePicker({ suggestedName:name, types:[{description:'Markdown', accept:{'text/markdown':['.md'], 'text/plain':['.txt']}}] });
+      return h;
+    }
+
+    async function readHandle(h){
+      const perm = await ensurePermission(h, 'read');
+      if (perm !== 'granted') throw new Error('Permission denied');
+      const file = await h.getFile();
+      return await file.text();
+    }
+
+    async function writeHandle(h, contents){
+      const perm = await ensurePermission(h, 'readwrite');
+      if (perm !== 'granted') throw new Error('Permission denied');
+      const stream = await h.createWritable();
+      await stream.write(contents);
+      await stream.close();
+    }
+
+    // ===== Core Actions =====
+    async function newNote(){
+      if (dirty && !confirm('Discard unsaved changes?')) return;
+      editor.value = '';
+      setDirty(false);
+      setFileName('Untitled');
+      setLastSaved(null);
+      fileHandle = null;
+      await idbSet('draft', { value: '', fileName: 'Untitled', ts: Date.now() });
+      await idbDel('fileHandle');
+      renderPreview(); updateStats();
+    }
+
+    async function openNote(){
+      try{
+        const h = await pickOpen();
+        if (!h) return;
+        const text = await readHandle(h);
+        fileHandle = h;
+        editor.value = text;
+        setFileName(h.name || 'Note');
+        setDirty(false); setLastSaved(null);
+        renderPreview(); updateStats();
+        await idbSet('fileHandle', h);
+        await idbSet('draft', { value: editor.value, fileName: h.name, ts: Date.now() });
+      }catch(err){ alert(err.message || err); }
+    }
+
+    async function saveNote(){
+      try{
+        if (!fileHandle){
+          if (!window.showSaveFilePicker){
+            // Fallback: trigger a download (does not overwrite existing file)
+            const blob = new Blob([editor.value], {type:'text/plain'});
+            const a = Object.assign(document.createElement('a'), { download: 'note.txt', href: URL.createObjectURL(blob) });
+            a.click(); URL.revokeObjectURL(a.href);
+            setDirty(false); setLastSaved(Date.now());
+            await idbSet('draft', { value: editor.value, fileName: 'note.txt', ts: Date.now() });
+            return;
+          }
+          fileHandle = await pickSave('note.md');
+          if (!fileHandle) return;
+          await idbSet('fileHandle', fileHandle);
+          setFileName(fileHandle.name);
+        }
+        await writeHandle(fileHandle, editor.value);
+        setDirty(false); setLastSaved(Date.now());
+        await idbSet('draft', { value: editor.value, fileName: fileHandle.name, ts: Date.now() });
+      }catch(err){ alert(err.message || err); }
+    }
+
+    async function saveAsNote(){
+      try{
+        if (!window.showSaveFilePicker){ alert('Save As requires File System Access API.'); return; }
+        const h = await pickSave(fileHandle?.name || 'note.md');
+        if (!h) return;
+        await writeHandle(h, editor.value);
+        fileHandle = h; await idbSet('fileHandle', h);
+        setFileName(h.name); setDirty(false); setLastSaved(Date.now());
+        await idbSet('draft', { value: editor.value, fileName: h.name, ts: Date.now() });
+      }catch(err){ alert(err.message || err); }
+    }
+
+    function exportHtml(){
+      const html = `<!doctype html><meta charset="utf-8"><title>${(fileHandle?.name||'note')}</title><body>${mdToHtml(editor.value)}`;
+      const blob = new Blob([html], {type:'text/html'});
+      const a = Object.assign(document.createElement('a'), { download: (fileHandle?.name||'note').replace(/\.(md|txt)$/i,'')+'.html', href: URL.createObjectURL(blob) });
+      a.click(); URL.revokeObjectURL(a.href);
+    }
+
+    async function copyClipboard(){
+      try{ await navigator.clipboard.writeText(editor.value); supportMsg.textContent = 'Copied!'; setTimeout(()=>supportMsg.textContent='', 1200);}catch{ alert('Clipboard write failed.'); }
+    }
+    async function pasteClipboard(){
+      try{ const t = await navigator.clipboard.readText(); insertAtCursor(t); }catch{ alert('Clipboard read failed.'); }
+    }
+    function insertAtCursor(text){
+      const start = editor.selectionStart, end = editor.selectionEnd;
+      const before = editor.value.slice(0,start), after = editor.value.slice(end);
+      editor.value = before + text + after;
+      editor.selectionStart = editor.selectionEnd = start + text.length;
+      editor.dispatchEvent(new Event('input')); // update dirty/stats
+    }
+
+    // ===== Autosave (draft to IndexedDB) =====
+    function scheduleAutosave(){
+      clearTimeout(autosaveTimer);
+      autosaveTimer = setTimeout(async()=>{
+        await idbSet('draft', { value: editor.value, fileName: fileHandle?.name || 'Untitled', ts: Date.now() });
+        // soft status tick
+      }, 800);
+    }
+
+    // ===== Drag & Drop open =====
+    const editorWrap = document.getElementById('editorWrap');
+    ['dragenter','dragover'].forEach(ev=>editorWrap.addEventListener(ev, e=>{ e.preventDefault(); editorWrap.classList.add('drag'); }));
+    ['dragleave','drop'].forEach(ev=>editorWrap.addEventListener(ev, e=>{ e.preventDefault(); editorWrap.classList.remove('drag'); }));
+    editorWrap.addEventListener('drop', async (e)=>{
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return; const text = await file.text();
+      if (dirty && !confirm('Replace current content?')) return;
+      editor.value = text; setFileName(file.name); setDirty(true); renderPreview(); updateStats(); scheduleAutosave();
+    });
+
+    // ===== Event Wiring =====
+    document.getElementById('newBtn').addEventListener('click', newNote);
+    document.getElementById('openBtn').addEventListener('click', openNote);
+    document.getElementById('saveBtn').addEventListener('click', saveNote);
+    document.getElementById('saveAsBtn').addEventListener('click', saveAsNote);
+    document.getElementById('exportBtn').addEventListener('click', exportHtml);
+    document.getElementById('copyBtn').addEventListener('click', copyClipboard);
+    document.getElementById('pasteBtn').addEventListener('click', pasteClipboard);
+    document.getElementById('forgetHandleBtn').addEventListener('click', async ()=>{ await idbDel('fileHandle'); fileHandle=null; setFileName('Untitled'); supportMsg.textContent='Access forgotten'; setTimeout(()=>supportMsg.textContent='',1200); });
+
+    previewToggle.addEventListener('click', ()=>{
+      const pressed = previewToggle.getAttribute('aria-pressed') === 'true';
+      previewToggle.setAttribute('aria-pressed', String(!pressed));
+      preview.hidden = pressed; // toggle
+      renderPreview();
+    });
+
+    editor.addEventListener('input', ()=>{ setDirty(true); updateStats(); renderPreview(); scheduleAutosave(); });
+
+    // Keyboard shortcuts
+    window.addEventListener('keydown', (e)=>{
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      if (e.key.toLowerCase() === 's'){ e.preventDefault(); saveNote(); }
+      if (e.key.toLowerCase() === 'o'){ e.preventDefault(); openNote(); }
+      if (e.key.toLowerCase() === 'n'){ e.preventDefault(); newNote(); }
+      if (e.key.toLowerCase() === 'p'){ e.preventDefault(); previewToggle.click(); }
+      if (mod && e.shiftKey && e.key.toLowerCase()==='s'){ e.preventDefault(); saveAsNote(); }
+    });
+
+    window.addEventListener('beforeunload', (e)=>{ if (dirty){ e.preventDefault(); e.returnValue=''; } });
+
+    // ===== Boot: restore last session =====
+    (async function boot(){
+      updateStats();
+      const savedHandle = caps.indexedDB ? await idbGet('fileHandle') : null;
+      const draft = caps.indexedDB ? await idbGet('draft') : null;
+
+      if (savedHandle){
+        try{
+          const perm = await ensurePermission(savedHandle, 'read');
+          if (perm === 'granted'){
+            const text = await readHandle(savedHandle);
+            fileHandle = savedHandle;
+            editor.value = text; setFileName(savedHandle.name); setDirty(false); renderPreview(); updateStats();
+          } else {
+            // Permission not granted; fall back to draft
+            await idbDel('fileHandle');
+          }
+        }catch{
+          await idbDel('fileHandle');
+        }
+      }
+
+      if (!editor.value && draft?.value){
+        editor.value = draft.value; setFileName(draft.fileName || 'Untitled'); setDirty(true); renderPreview(); updateStats();
+      }
+
+      // Support message
+      supportMsg.textContent = caps.fileSystemAccess ? 'Full local file access on this browser' : 'Using download fallback (no overwrite)';
+      setLastSaved(draft?.ts || null);
+      setDirty(false);
+    })();
+  </script>
+</body>
+</html>
